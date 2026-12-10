@@ -1,0 +1,137 @@
+{
+  "name": "EV Risk Desk - Ask the Desk (ElevenLabs tool)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ask-the-desk",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "14522a32-5031-4936-a1c1-b1ff96b5cfcb",
+      "name": "Ask the Desk webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "7131fece-a2cb-41bb-a286-58a0c0eb8612"
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit?usp=sharing"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Complaints"
+        },
+        "options": {}
+      },
+      "id": "22410eed-c9a3-4460-9278-4a162dcefcdc",
+      "name": "Read all complaints",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        240,
+        0
+      ],
+      "executeOnce": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GTftRpj085uLjgkB",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Sends the chatbot the WHOLE complaint dataset plus totals calculated by code,\n// so the agent can reason over everything (dates, model years, safety facts,\n// comparisons) while the numbers come from code, not from the AI.\n// Optional filters (search, model, priority, category, complaint_id) add a\n// 'focus' list of matching IDs and counts. Read-only: nothing in the sheet changes.\nconst SHEET_URL = 'https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit';\nconst hook = $('Ask the Desk webhook').first().json;\nconst q = Object.assign({}, hook.query || {}, hook.body || {});\nconst txt = v => String(v == null ? '' : v).trim();\nconst lower = v => txt(v).toLowerCase();\nconst finalP = r => r.analyst_priority || r.priority || 'P2';\nconst ORDER = { P1: 1, P2: 2, P3: 3, P4: 4 };\nconst sortObj = o => Object.fromEntries(Object.entries(o).sort((a, b) => b[1] - a[1]));\nconst count = (list, keyFn) => { const o = {}; list.forEach(r => { const k = keyFn(r); o[k] = (o[k] || 0) + 1; }); return sortObj(o); };\n\nconst all = $input.all().map(i => i.json).filter(r => r && r.odi_number)\n  .sort((a, b) => (ORDER[finalP(a)] - ORDER[finalP(b)]) || String(b.date_filed).localeCompare(String(a.date_filed)));\n\nconst blob = r => [r.ai_summary, r.complaint_text, r.ai_component, r.nhtsa_components,\n  r.complaint_category, r.make, r.model, r.model_year].map(lower).join(' ');\nconst vehicle = r => r.model_year + ' ' + r.make + ' ' + r.model;\nconst ids = list => list.map(r => String(r.odi_number));\n\n// ---------- Totals (calculated by code) ----------\nconst dates = all.map(r => String(r.date_filed)).filter(Boolean).sort();\nconst weekAgo = new Date(); weekAgo.setDate(weekAgo.getDate() - 7);\nconst w = weekAgo.toISOString().slice(0, 10);\nconst crash = all.filter(r => r.crash === 'Yes');\nconst fire = all.filter(r => r.fire === 'Yes');\nconst injured = all.filter(r => Number(r.injuries) > 0);\nconst died = all.filter(r => Number(r.deaths) > 0);\nconst changed = all.filter(r => r.analyst_priority && r.analyst_priority !== r.priority);\nconst THEMES = {\n  'ICCU / charging control unit': ['iccu', 'integrated charging control'],\n  'loss of power while driving': ['loss of power', 'lost power', 'power loss', 'loss of drive', 'reduced power', 'turtle'],\n  '12V battery': ['12v', '12 v', '12-volt', '12 volt'],\n  'charging problems': ['charg'],\n  'phantom / unexpected braking': ['phantom', 'brak'],\n  'warning lights / check electrical system': ['warning', 'check electrical'],\n};\nconst themes = {};\nfor (const [name, words] of Object.entries(THEMES)) {\n  const hit = all.filter(r => words.some(k => blob(r).includes(k)));\n  if (hit.length) themes[name] = { count: hit.length, ids: ids(hit) };\n}\n\nconst totals = {\n  total_complaints: all.length,\n  date_range_filed: dates.length ? dates[0] + ' to ' + dates[dates.length - 1] : '',\n  filed_in_last_7_days: all.filter(r => String(r.date_filed) >= w).length,\n  by_final_priority: count(all, finalP),\n  by_gemini_priority: count(all, r => r.priority || 'none'),\n  not_yet_reviewed_by_analyst: all.filter(r => !r.analyst_priority).length,\n  analyst_changed_priority: { count: changed.length, changes: changed.map(r => ({ id: String(r.odi_number), from: r.priority, to: r.analyst_priority })) },\n  by_category: count(all, r => r.complaint_category || 'Unknown'),\n  by_make: count(all, r => r.make),\n  by_model: count(all, r => r.make + ' ' + r.model),\n  by_model_and_year: count(all, vehicle),\n  by_month_filed: count(all, r => String(r.date_filed).slice(0, 7)),\n  safety: {\n    crash: { count: crash.length, ids: ids(crash) },\n    fire: { count: fire.length, ids: ids(fire) },\n    complaints_with_injuries: { count: injured.length, total_injuries: injured.reduce((n, r) => n + Number(r.injuries), 0), ids: ids(injured) },\n    complaints_with_deaths: { count: died.length, total_deaths: died.reduce((n, r) => n + Number(r.deaths), 0), ids: ids(died) },\n  },\n  keyword_themes: themes,\n};\n\n// ---------- Optional focus (if the agent sent filters) ----------\nconst search = lower(q.search), model = lower(q.model), category = lower(q.category);\nconst priority = txt(q.priority).toUpperCase().replace(/^PRIORITY\\s*/, 'P');\nconst complaintId = txt(q.complaint_id).replace('#', '');\nlet focus = null;\nif (search || model || priority || category || complaintId) {\n  let rows = all;\n  if (complaintId) rows = rows.filter(r => String(r.odi_number) === complaintId);\n  if (model) rows = rows.filter(r => lower(r.make + ' ' + r.model).includes(model));\n  if (/^P[1-4]$/.test(priority)) rows = rows.filter(r => finalP(r) === priority);\n  if (category) rows = rows.filter(r => lower(r.complaint_category).includes(category));\n  if (search) {\n    const phrase = rows.filter(r => blob(r).includes(search));\n    const words = search.split(/\\s+/).filter(x => x.length >= 3);\n    rows = phrase.length ? phrase : rows.filter(r => words.some(x => blob(r).includes(x)));\n  }\n  focus = { filters: { search, model, priority, category, complaint_id: complaintId },\n    matching_count: rows.length, matching_ids: ids(rows),\n    by_final_priority: count(rows, finalP), by_model: count(rows, r => r.make + ' ' + r.model) };\n}\n\n// ---------- Every complaint (compact) ----------\nconst complaints = all.map(r => ({\n  id: String(r.odi_number),\n  filed: r.date_filed,\n  vehicle: vehicle(r),\n  category: r.complaint_category,\n  component: r.ai_component,\n  final_priority: finalP(r),\n  gemini_priority: r.priority,\n  reviewed: Boolean(r.analyst_priority),\n  summary: r.ai_summary,\n  crash: r.crash, fire: r.fire, injuries: Number(r.injuries) || 0, deaths: Number(r.deaths) || 0,\n  owner_text: txt(r.complaint_text).replace(/\\s+/g, ' ').slice(0, 350),\n}));\n\nreturn [{ json: {\n  how_to_use: 'complaints lists EVERY complaint in the EV Risk Desk sheet, highest priority first. Use totals for any count; they are calculated by code. Use focus (if present) for the filtered question. owner_text is the start of the owner\\'s own words.',\n  totals,\n  focus,\n  complaints,\n  sheet_url: SHEET_URL,\n}}];\n"
+      },
+      "id": "30b4d106-aaaa-4eb4-b663-f67347cc5cb8",
+      "name": "Build answer data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "7b7128f3-50db-41f3-b1ca-7e1337761a6f",
+      "name": "Send answer to ElevenLabs",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        720,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Ask the Desk webhook": {
+      "main": [
+        [
+          {
+            "node": "Read all complaints",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read all complaints": {
+      "main": [
+        [
+          {
+            "node": "Build answer data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build answer data": {
+      "main": [
+        [
+          {
+            "node": "Send answer to ElevenLabs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/New_York",
+    "executionTimeout": 20,
+    "availableInMCP": true
+  },
+  "versionId": "a7b97261-2e59-43e9-a6ef-dbf9a4503115",
+  "nodeGroups": [
+    {
+      "id": "18d0c51a-87af-420b-8970-376eb92890da",
+      "name": "Look up complaints for the chatbot",
+      "nodeIds": [
+        "22410eed-c9a3-4460-9278-4a162dcefcdc",
+        "30b4d106-aaaa-4eb4-b663-f67347cc5cb8",
+        "7b7128f3-50db-41f3-b1ca-7e1337761a6f"
+      ],
+      "description": "Reads the sheet, filters by search words, model, priority or category, and sends a short answer back to the ElevenLabs agent"
+    }
+  ],
+  "id": "QIO07bUK6ViMCY61",
+  "tags": []
+}

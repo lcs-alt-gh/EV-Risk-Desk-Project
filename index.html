@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ask the Desk | EV Risk Desk</title>
+<style>
+  :root {
+    --night: #0a1724;
+    --panel: #112336;
+    --line: #223a52;
+    --ice: #e8f1f8;
+    --mute: #8ea5b8;
+    --amber: #ffb020;
+    --red: #ff5a5f;
+    --teal: #3ddbb0;
+  }
+  * { box-sizing: border-box; }
+  html { color-scheme: dark; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background:
+      radial-gradient(900px 500px at 85% -10%, rgba(255,176,32,.10), transparent 60%),
+      var(--night);
+    color: var(--ice);
+    font-family: Bahnschrift, "Segoe UI", system-ui, Arial, sans-serif;
+    line-height: 1.5;
+  }
+  main {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 56px 28px 180px;
+  }
+
+  .live {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 14px 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--mute);
+    font-size: .95rem;
+  }
+  .dot {
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: var(--teal);
+    box-shadow: 0 0 0 0 rgba(61,219,176,.6);
+    animation: ping 2.2s ease-out infinite;
+  }
+  @keyframes ping {
+    0% { box-shadow: 0 0 0 0 rgba(61,219,176,.55); }
+    80%, 100% { box-shadow: 0 0 0 14px rgba(61,219,176,0); }
+  }
+
+  h1 {
+    font-size: clamp(3rem, 9vw, 6.4rem);
+    line-height: .95;
+    letter-spacing: -.03em;
+    margin: 28px 0 20px;
+    font-weight: 700;
+  }
+  h1 span { color: var(--amber); }
+  .lede {
+    max-width: 52ch;
+    font-size: 1.2rem;
+    color: var(--mute);
+    margin: 0 0 56px;
+  }
+
+  .how {
+    margin: 0 0 20px;
+    color: var(--mute);
+  }
+
+  .board {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 18px;
+  }
+  .lane {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-top: 4px solid var(--c);
+    border-radius: 6px;
+    padding: 20px 18px 22px;
+  }
+  .lane.p1 { --c: var(--red); }
+  .lane.p2 { --c: var(--amber); }
+  .lane.p3 { --c: var(--teal); }
+  .lane.p4 { --c: #7aa7ff; }
+  .lane h2 {
+    margin: 0;
+    font-size: 2.6rem;
+    line-height: 1;
+    color: var(--c);
+  }
+  .lane .sub {
+    margin: 6px 0 18px;
+    color: var(--mute);
+    font-size: .98rem;
+  }
+  .q {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    color: var(--ice);
+    font: inherit;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 12px 14px;
+    margin-bottom: 10px;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .q:hover, .q:focus-visible {
+    border-color: var(--c);
+    background: rgba(255,255,255,.04);
+    outline: none;
+  }
+  .q.done { border-color: var(--c); }
+
+  .toast {
+    position: fixed;
+    left: 28px; bottom: 28px;
+    background: var(--ice);
+    color: var(--night);
+    padding: 12px 18px;
+    border-radius: 4px;
+    font-weight: 600;
+    opacity: 0;
+    transform: translateY(8px);
+    transition: opacity .2s, transform .2s;
+    pointer-events: none;
+  }
+  .toast.show { opacity: 1; transform: none; }
+
+  .car-wrap {
+    margin: 0 0 56px;
+    padding: 18px 12px 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background:
+      linear-gradient(var(--line) 1px, transparent 1px) 0 0 / 100% 36px,
+      var(--panel);
+  }
+  .car-wrap svg { display: block; width: 100%; height: auto; }
+  .car-line { fill: none; stroke: var(--mute); stroke-width: 2.5; stroke-linejoin: round; }
+  .car-fill { fill: var(--night); stroke: var(--mute); stroke-width: 2.5; }
+  .glass { fill: rgba(142,165,184,.16); stroke: var(--mute); stroke-width: 2; }
+  .lead { stroke: var(--amber); stroke-width: 1.5; stroke-dasharray: 3 4; }
+  .hot { cursor: pointer; outline: none; }
+  .hot .core { fill: var(--amber); }
+  .hot .ring {
+    fill: none; stroke: var(--amber); stroke-width: 2;
+    transform-box: fill-box; transform-origin: center;
+    animation: ring 2.4s ease-out infinite;
+  }
+  .hot text { fill: var(--ice); font-size: 15px; font-family: inherit; }
+  .hot:hover .core, .hot:focus-visible .core { fill: var(--ice); }
+  .hot:hover text, .hot:focus-visible text { fill: var(--amber); }
+  @keyframes ring {
+    0% { transform: scale(.6); opacity: 1; }
+    100% { transform: scale(2.4); opacity: 0; }
+  }
+  .car-hint { margin: 10px 0 8px; color: var(--mute); font-size: .95rem; text-align: center; }
+
+  @media (max-width: 1000px) {
+    .board { grid-template-columns: repeat(2, 1fr); }
+  }
+  @media (max-width: 600px) {
+    .board { grid-template-columns: 1fr; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hot .ring { animation: none; opacity: .5; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot { animation: none; }
+    .toast, .q { transition: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <div class="live"><span class="dot"></span>The desk is open</div>
+
+  <h1>Ask the <span>Desk</span></h1>
+  <p class="lede">
+    A voice and chat assistant for Hyundai, Kia and Genesis EV complaints.
+    It answers from the complaint data and cites the NHTSA complaint ID.
+  </p>
+
+  <div class="car-wrap">
+    <svg viewBox="0 0 700 310" role="group" aria-label="Side view of an electric vehicle with clickable parts">
+      <!-- ground -->
+      <line x1="20" y1="256" x2="680" y2="256" class="car-line" stroke-dasharray="2 8"/>
+      <!-- body -->
+      <path class="car-fill" d="M60 200 C60 180 90 172 150 164 L215 122 C235 108 265 102 315 102 L420 102 C460 102 490 122 520 150 L590 160 C620 166 640 178 640 200 L640 214 L60 214 Z"/>
+      <!-- windows -->
+      <path class="glass" d="M228 150 L255 124 C262 118 272 116 285 116 L318 116 L318 150 Z"/>
+      <path class="glass" d="M334 116 L412 116 C436 116 456 130 474 150 L334 150 Z"/>
+      <!-- wheels -->
+      <circle cx="170" cy="220" r="36" class="car-fill"/>
+      <circle cx="170" cy="220" r="14" class="car-line"/>
+      <circle cx="520" cy="220" r="36" class="car-fill"/>
+      <circle cx="520" cy="220" r="14" class="car-line"/>
+
+      <!-- hotspot: seats and belts -->
+      <g class="hot" tabindex="0" role="button" data-q="Which complaints involve seats or seat belts?" aria-label="Seats and belts">
+        <line class="lead" x1="300" y1="132" x2="300" y2="62"/>
+        <circle class="ring" cx="300" cy="132" r="9"/>
+        <circle class="core" cx="300" cy="132" r="7"/>
+        <text x="300" y="50" text-anchor="middle">Seats and belts</text>
+      </g>
+
+      <!-- hotspot: ICCU -->
+      <g class="hot" tabindex="0" role="button" data-q="Which complaints involve ICCU failure?" aria-label="Charging unit ICCU">
+        <line class="lead" x1="105" y1="196" x2="105" y2="106"/>
+        <circle class="ring" cx="105" cy="196" r="9"/>
+        <circle class="core" cx="105" cy="196" r="7"/>
+        <text x="62" y="94" text-anchor="start">Charging unit (ICCU)</text>
+      </g>
+
+      <!-- hotspot: battery and charging -->
+      <g class="hot" tabindex="0" role="button" data-q="Which complaints involve the battery or charging?" aria-label="Battery and charging">
+        <line class="lead" x1="350" y1="200" x2="350" y2="278"/>
+        <circle class="ring" cx="350" cy="200" r="9"/>
+        <circle class="core" cx="350" cy="200" r="7"/>
+        <text x="350" y="300" text-anchor="middle">Battery and charging</text>
+      </g>
+
+      <!-- hotspot: brakes -->
+      <g class="hot" tabindex="0" role="button" data-q="Which complaints involve brakes?" aria-label="Brakes">
+        <line class="lead" x1="520" y1="220" x2="570" y2="278"/>
+        <circle class="ring" cx="520" cy="220" r="9"/>
+        <circle class="core" cx="520" cy="220" r="7"/>
+        <text x="570" y="300" text-anchor="middle">Brakes</text>
+      </g>
+
+      <!-- hotspot: driver assistance sensors -->
+      <g class="hot" tabindex="0" role="button" data-q="Which complaints involve collision warning or automatic emergency braking?" aria-label="Driver assistance sensors">
+        <line class="lead" x1="630" y1="188" x2="630" y2="112"/>
+        <circle class="ring" cx="630" cy="188" r="9"/>
+        <circle class="core" cx="630" cy="188" r="7"/>
+        <text x="682" y="100" text-anchor="end">Driver assistance</text>
+      </g>
+    </svg>
+    <p class="car-hint">Click a glowing point to copy a question about that part.</p>
+  </div>
+
+  <p class="how">Click a question to copy it, then paste it into the chat at the bottom right.</p>
+
+  <section class="board">
+    <div class="lane p1">
+      <h2>P1</h2>
+      <p class="sub">Critical</p>
+      <button class="q">What are the most severe issues right now, and why?</button>
+      <button class="q">Which P1 complaints involve a crash, fire, injury or loss of power while driving?</button>
+      <button class="q">Which complaints did the analyst raise to P1, and what did the AI miss?</button>
+    </div>
+
+    <div class="lane p2">
+      <h2>P2</h2>
+      <p class="sub">High</p>
+      <button class="q">What are the most common problems among P2 High complaints?</button>
+      <button class="q">Which P2 complaints look like they could become P1?</button>
+      <button class="q">Which models have the most P2 complaints?</button>
+    </div>
+
+    <div class="lane p3">
+      <h2>P3</h2>
+      <p class="sub">Medium</p>
+      <button class="q">What trends are showing up in P3 Medium complaints?</button>
+      <button class="q">Are any P3 complaints similar to more serious ones?</button>
+      <button class="q">Which models or model years show up most in P3?</button>
+    </div>
+
+    <div class="lane p4">
+      <h2>P4</h2>
+      <p class="sub">Low</p>
+      <button class="q">What is in the P4 Low complaints?</button>
+      <button class="q">Is anything rated P4 worth a second look?</button>
+      <button class="q">Could any low-priority complaints be early signs of a bigger trend?</button>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite">Copied. Paste it into the chat.</div>
+
+<elevenlabs-convai agent-id="agent_9001m9exyhf6fmjsrpyt2dnqvs92"></elevenlabs-convai>
+<script src="https://unpkg.com/@elevenlabs/convai-widget-embed" async type="text/javascript"></script>
+<script>
+  (function () {
+    var toast = document.getElementById('toast');
+    var timer;
+
+    function copyText(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text);
+      }
+      return new Promise(function (resolve, reject) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy') ? resolve() : reject();
+        } catch (e) { reject(e); }
+        document.body.removeChild(ta);
+      });
+    }
+
+    function handle(el, text) {
+      copyText(text).then(function () {
+        el.classList.add('done');
+        toast.classList.add('show');
+        clearTimeout(timer);
+        timer = setTimeout(function () { toast.classList.remove('show'); }, 2200);
+      }).catch(function () {});
+    }
+
+    document.querySelectorAll('.q').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        handle(btn, btn.textContent.trim());
+      });
+    });
+
+    document.querySelectorAll('.hot').forEach(function (g) {
+      g.addEventListener('click', function () { handle(g, g.getAttribute('data-q')); });
+      g.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handle(g, g.getAttribute('data-q'));
+        }
+      });
+    });
+  })();
+</script>
+</body>
+</html>

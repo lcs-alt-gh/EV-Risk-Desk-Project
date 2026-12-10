@@ -1,0 +1,828 @@
+{
+  "name": "EV Risk Desk - Hyundai Kia Genesis triage",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "07851f69-feb3-49ff-801e-af7d096653bb",
+      "name": "Run now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// SETTINGS - change these if needed\nconst DAYS_BACK = 30;   // \"new\" = complaints filed in the last 30 days\n\n// Exact NHTSA model names (locked list). Confirmed Dec 2026.\nconst VEHICLES = [\n  // Hyundai\n  { make: 'HYUNDAI', model: 'IONIQ 5',          years: [2022, 2023, 2024, 2025, 2026] },\n  { make: 'HYUNDAI', model: 'IONIQ 6',          years: [2023, 2024, 2025] },\n  { make: 'HYUNDAI', model: 'KONA ELECTRIC',    years: [2022, 2023, 2024, 2025] },\n  { make: 'HYUNDAI', model: 'IONIQ 5 N',        years: [2025] },\n  { make: 'HYUNDAI', model: 'IONIQ 9',          years: [2026] },\n  // Kia\n  { make: 'KIA',     model: 'EV6',              years: [2022, 2023, 2024, 2025] },\n  { make: 'KIA',     model: 'EV9',              years: [2024, 2025, 2026] },\n  { make: 'KIA',     model: 'NIRO ELECTRIC',    years: [2022] },           // 2022 name\n  { make: 'KIA',     model: 'NIRO EV',          years: [2023, 2024, 2025] }, // 2023+ name\n  // Genesis\n  { make: 'GENESIS', model: 'GV60',             years: [2023, 2024, 2025] },\n  { make: 'GENESIS', model: 'ELECTRIFIED G80',  years: [2023, 2024] },\n  { make: 'GENESIS', model: 'ELECTRIFIED GV70', years: [2023] },\n];\n\nconst since = new Date();\nsince.setDate(since.getDate() - DAYS_BACK);\n\nconst out = [];\nfor (const v of VEHICLES) {\n  for (const modelYear of v.years) {\n    out.push({ json: { make: v.make, model: v.model, modelYear, since: since.toISOString().slice(0, 10) } });\n  }\n}\nreturn out; // 31 items = 31 API calls (14 Hyundai, 11 Kia, 6 Genesis)\n"
+      },
+      "id": "2ef39b17-3619-4a1d-b70d-de07841fb26b",
+      "name": "Model list",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        384,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.nhtsa.gov/complaints/complaintsByVehicle",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "make",
+              "value": "={{ $json.make }}"
+            },
+            {
+              "name": "model",
+              "value": "={{ $json.model }}"
+            },
+            {
+              "name": "modelYear",
+              "value": "={{ $json.modelYear }}"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          }
+        }
+      },
+      "id": "37cba979-be4c-4e94-85c7-88a80d5991d2",
+      "name": "Fetch NHTSA complaints",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        608,
+        -64
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flattens the API responses (one per model-year) into one row per complaint,\n// keeps only complaints filed since the cutoff, drops the VIN, and\n// SKIPS complaints already in the sheet with a priority (already triaged).\n// No cap here: EVERY new complaint is passed on. The Gemini quota cap is applied in\n// 'Group into batches'; anything over the cap is still logged as 'Needs manual triage'.\nconst requests = $('Model list').all();\nconst responses = $input.all();\n\nconst alreadyTriaged = new Set(\n  $('Read existing rows').all()\n    .filter(r => r.json && r.json.priority)\n    .map(r => String(r.json.odi_number))\n);\n\nfunction parseDate(s) {\n  if (!s) return null;\n  const m = String(s).match(/^(\\d{1,2})\\/(\\d{1,2})\\/(\\d{4})/); // MM/DD/YYYY\n  if (m) return new Date(Date.UTC(+m[3], +m[1] - 1, +m[2]));\n  const d = new Date(s);\n  return isNaN(d) ? null : d;\n}\n\nconst rows = [];\nconst seen = new Set();\nresponses.forEach((res, i) => {\n  const req = (requests[i] && requests[i].json) || {};\n  const list = res.json.results || res.json.Results || [];\n  const cutoff = new Date(req.since);\n  for (const c of list) {\n    const filed = parseDate(c.dateComplaintFiled);\n    if (!filed || filed < cutoff) continue;\n    const id = String(c.odiNumber);\n    if (seen.has(id) || alreadyTriaged.has(id)) continue;\n    seen.add(id);\n    rows.push({\n      odi_number: id,\n      date_filed: filed.toISOString().slice(0, 10),\n      make: req.make,\n      model: req.model,\n      model_year: req.modelYear,\n      nhtsa_components: c.components || '',\n      crash: c.crash ? 'Yes' : 'No',\n      fire: c.fire ? 'Yes' : 'No',\n      injuries: c.numberOfInjuries || 0,\n      deaths: c.numberOfDeaths || 0,\n      complaint_text: c.summary || '',\n    });\n  }\n});\n\nrows.sort((a, b) => b.date_filed.localeCompare(a.date_filed)); // newest first\nreturn rows.map(r => ({ json: r }));\n"
+      },
+      "id": "b93a6d9d-503a-4b00-91ce-ac702ef72b69",
+      "name": "Keep new complaints",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        816,
+        -64
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Groups complaints into batches of 10 so Gemini gets\n// 1 request per 10 complaints (saves free-tier quota).\n// NHTSA's own component label is NOT sent, so we can score Gemini against it later.\n// MAX_AI caps how many complaints go to Gemini per run (free-tier protection).\n// Complaints over the cap are NOT dropped: 'Combine results' logs them as\n// 'Needs manual triage' (P2) so a person still reviews them.\n// If there are no new complaints today, this stops the triage branch\n// (the daily review branch still runs).\nconst BATCH_SIZE = 10;\nconst MAX_AI = 100;\nconst all = $input.all().map(i => i.json).filter(c => c && c.odi_number).slice(0, MAX_AI);\nif (all.length === 0) return [];\nconst out = [];\nfor (let i = 0; i < all.length; i += BATCH_SIZE) {\n  const batch = all.slice(i, i + BATCH_SIZE);\n  const text = batch.map(c =>\n    `ID: ${c.odi_number}\\n` +\n    `Vehicle: ${c.model_year} ${c.make} ${c.model}\\n` +\n    `Crash: ${c.crash} | Fire: ${c.fire} | Injuries: ${c.injuries} | Deaths: ${c.deaths}\\n` +\n    `Complaint: ${c.complaint_text}`\n  ).join('\\n\\n---\\n\\n');\n  out.push({ json: { batch_number: out.length + 1, complaint_count: batch.length, complaints_text: text, complaints: batch } });\n}\nreturn out;\n"
+      },
+      "id": "2ca146b4-09b2-4199-8c56-984b627c1a92",
+      "name": "Group into batches",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a risk analyst at an auto insurer. Triage each NHTSA owner complaint below about a Hyundai, Kia or Genesis electric vehicle.\n\nFor EACH complaint, return an object with these keys:\n- \"odi_number\": the ID exactly as given\n- \"component\": the ONE main component involved, using exactly one of these NHTSA categories: AIR BAGS, BACK OVER PREVENTION, ELECTRICAL SYSTEM, ELECTRONIC STABILITY CONTROL, EQUIPMENT, EXTERIOR LIGHTING, FORWARD COLLISION AVOIDANCE, HYBRID PROPULSION SYSTEM, LANE DEPARTURE, LATCHES/LOCKS/LINKAGES, PARKING BRAKE, POWER TRAIN, SEAT BELTS, SEATS, SERVICE BRAKES, STEERING, STRUCTURE, SUSPENSION, TIRES, VEHICLE SPEED CONTROL, VISIBILITY/WIPER, WHEELS, UNKNOWN OR OTHER. Problems with the ICCU (integrated charging control unit), charging, the 12V battery or the high-voltage battery are ELECTRICAL SYSTEM.\n- \"severity\": one of Low, Medium, High, Critical.\n    Low = annoyance, no safety impact.\n    Medium = feature or comfort failure, or a repair needed, but the car stays safe to drive.\n    High = safety risk, e.g. loss of power or warning lights while driving, braking or steering problems, the car will not start or charge and leaves the driver stranded.\n    Critical = crash, fire, injury, death, or a sudden total loss of drive power at speed.\n- \"summary\": one plain-English sentence, 25 words or fewer.\n- \"escalate\": \"Yes\" if severity is Critical, or if severity is High and it involves loss of drive power, fire, the ICCU or a charging failure. Otherwise \"No\".\n\nReturn ONLY a JSON array of objects, one per complaint, with no other text and no markdown.\n\nComplaints:\n\n{{ $json.complaints_text }}"
+      },
+      "id": "4b7e1941-39a8-4a35-9bbd-2674eedeca2c",
+      "name": "Gemini triage",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1264,
+        -64
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {
+          "temperature": 0
+        }
+      },
+      "id": "23924c56-ce91-440e-aa47-be2c93e1d7b0",
+      "name": "Gemini model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1,
+      "position": [
+        1264,
+        160
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "id": "0UKnC2vOysJEk1oS",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Matches Gemini's answers back to each complaint and builds the sheet rows.\n// Adds priority (from Gemini's severity) and complaint_category (from the NHTSA component label).\n// NO COMPLAINT IS LEFT OUT: any complaint Gemini skipped, failed on, or never saw\n// (over the quota cap) is logged as category 'Needs manual triage' with priority P2,\n// so it appears in the daily review form.\nconst PRIORITY = { Critical: 'P1', High: 'P2', Medium: 'P3', Low: 'P4' };\nconst NEEDS_TRIAGE = 'Needs manual triage';\nconst CATEGORY = {\n  'ELECTRICAL SYSTEM': 'EV Power & Charging',\n  'POWER TRAIN': 'EV Power & Charging',\n  'HYBRID PROPULSION SYSTEM': 'EV Power & Charging',\n  'VEHICLE SPEED CONTROL': 'EV Power & Charging',\n  'FORWARD COLLISION AVOIDANCE': 'Driver Assistance',\n  'LANE DEPARTURE': 'Driver Assistance',\n  'BACK OVER PREVENTION': 'Driver Assistance',\n  'ELECTRONIC STABILITY CONTROL': 'Driver Assistance',\n  'SERVICE BRAKES': 'Brakes, Steering & Wheels',\n  'PARKING BRAKE': 'Brakes, Steering & Wheels',\n  'STEERING': 'Brakes, Steering & Wheels',\n  'SUSPENSION': 'Brakes, Steering & Wheels',\n  'TIRES': 'Brakes, Steering & Wheels',\n  'WHEELS': 'Brakes, Steering & Wheels',\n  'AIR BAGS': 'Occupant Protection',\n  'SEAT BELTS': 'Occupant Protection',\n  'SEATS': 'Occupant Protection',\n  'STRUCTURE': 'Occupant Protection',\n  'LATCHES/LOCKS/LINKAGES': 'Occupant Protection',\n  'VISIBILITY/WIPER': 'Visibility & Other',\n  'EXTERIOR LIGHTING': 'Visibility & Other',\n  'EQUIPMENT': 'Visibility & Other',\n  'UNKNOWN OR OTHER': 'Visibility & Other',\n};\n\nconst batches = $('Group into batches').all();\nconst now = new Date().toISOString();\nconst out = [];\nconst done = new Set();\n\nfunction row(c, t) {\n  const triaged = Boolean(t && t.severity && PRIORITY[t.severity]);\n  const component = triaged ? (t.component || 'UNKNOWN OR OTHER') : 'NOT TRIAGED';\n  return { json: {\n    odi_number: c.odi_number,\n    date_filed: c.date_filed,\n    make: c.make,\n    model: c.model,\n    model_year: c.model_year,\n    ai_component: component,\n    ai_severity: triaged ? t.severity : '',\n    ai_escalate: triaged ? (t.escalate || '') : '',\n    ai_summary: triaged ? (t.summary || '') : 'Not triaged by AI. Please read the complaint text and set the priority.',\n    nhtsa_components: c.nhtsa_components,\n    crash: c.crash,\n    fire: c.fire,\n    injuries: c.injuries,\n    deaths: c.deaths,\n    complaint_text: c.complaint_text,\n    triaged_at: now,\n    // Untriaged complaints default to P2 so a person always looks at them.\n    priority: triaged ? PRIORITY[t.severity] : 'P2',\n    complaint_category: triaged ? (CATEGORY[component] || 'Visibility & Other') : NEEDS_TRIAGE,\n  }};\n}\n\n$input.all().forEach((item, i) => {\n  const complaints = (batches[i] && batches[i].json.complaints) || [];\n  let raw = String(item.json.text ?? item.json.output ?? '');\n  raw = raw.replace(/```json/g, '').replace(/```/g, '').trim();\n\n  let parsed = [];\n  try { parsed = JSON.parse(raw); }\n  catch (e) {\n    const m = raw.match(/\\[[\\s\\S]*\\]/);\n    if (m) { try { parsed = JSON.parse(m[0]); } catch (e2) {} }\n  }\n  const byId = {};\n  for (const p of (Array.isArray(parsed) ? parsed : [])) byId[String(p.odi_number)] = p;\n\n  for (const c of complaints) {\n    out.push(row(c, byId[c.odi_number]));\n    done.add(String(c.odi_number));\n  }\n});\n\n// Safety net: every new complaint must be logged, even if it never reached Gemini.\nfor (const c of $('Keep new complaints').all().map(i => i.json)) {\n  if (c && c.odi_number && !done.has(String(c.odi_number))) {\n    out.push(row(c, null));\n    done.add(String(c.odi_number));\n  }\n}\nreturn out;\n"
+      },
+      "id": "18977b71-a0e1-4af1-9f57-44b44c6681ed",
+      "name": "Combine results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        -64
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit?usp=sharing",
+          "mode": "url"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Complaints"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "odi_number"
+          ],
+          "schema": [
+            {
+              "id": "odi_number",
+              "displayName": "odi_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "date_filed",
+              "displayName": "date_filed",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "make",
+              "displayName": "make",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "model",
+              "displayName": "model",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "model_year",
+              "displayName": "model_year",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "ai_component",
+              "displayName": "ai_component",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "ai_severity",
+              "displayName": "ai_severity",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "ai_escalate",
+              "displayName": "ai_escalate",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "ai_summary",
+              "displayName": "ai_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "nhtsa_components",
+              "displayName": "nhtsa_components",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "crash",
+              "displayName": "crash",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fire",
+              "displayName": "fire",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "injuries",
+              "displayName": "injuries",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "deaths",
+              "displayName": "deaths",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "complaint_text",
+              "displayName": "complaint_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "triaged_at",
+              "displayName": "triaged_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "0e4b5546-82b3-48a8-82d1-0c682a835af5",
+      "name": "Log to Google Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1776,
+        -64
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GTftRpj085uLjgkB",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit?usp=sharing"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Complaints"
+        },
+        "options": {}
+      },
+      "id": "cd5f0319-f642-49a5-80bf-96cb4a2dba15",
+      "name": "Read existing rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        272,
+        96
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GTftRpj085uLjgkB",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 7
+            }
+          ]
+        }
+      },
+      "id": "27f77792-540c-489e-9cb0-7d5b7671dc7e",
+      "name": "Daily 7am",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit?usp=sharing"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Complaints"
+        },
+        "options": {}
+      },
+      "id": "1a0b19ff-30bf-4426-807d-66cf4c141174",
+      "name": "Read review queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1040,
+        320
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GTftRpj085uLjgkB",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Builds the daily review form: EVERY complaint that has a priority but no\n// analyst_priority yet. Complaints the AI could NOT triage are listed FIRST and\n// flagged, then the rest P1 first. Each dropdown is pre-filled with the suggested\n// priority, so the analyst only changes the ones they disagree with.\n// Each complaint shows a heading, its summary and safety facts (crash, fire, injuries, deaths).\nconst ASK_URL = 'https://elevenlabs.io/app/talk-to?agent_id=agent_9001m9exyhf6fmjsrpyt2dnqvs92';\nconst ORDER = { P1: 1, P2: 2, P3: 3, P4: 4 };\nconst NEEDS_TRIAGE = 'Needs manual triage';\nconst rows = $input.all().map(i => i.json)\n  .filter(r => r && r.odi_number && r.priority && !r.analyst_priority);\n\nif (rows.length === 0) return []; // nothing to review today\n\nconst notTriaged = r => r.complaint_category === NEEDS_TRIAGE;\nrows.sort((a, b) =>\n  (notTriaged(b) - notTriaged(a)) ||\n  (ORDER[a.priority] - ORDER[b.priority]) ||\n  String(b.date_filed).localeCompare(String(a.date_filed)));\n\nconst counts = { P1: 0, P2: 0, P3: 0, P4: 0 };\nrows.forEach(r => { if (counts[r.priority] !== undefined) counts[r.priority]++; });\nconst notTriagedCount = rows.filter(notTriaged).length;\n\nconst esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nfunction safetyHtml(r) {\n  const crash = r.crash === 'Yes', fire = r.fire === 'Yes';\n  const inj = Number(r.injuries) || 0, dead = Number(r.deaths) || 0;\n  const part = (label, val, hot) => hot ? `<b>&#9888; ${label}: ${val}</b>` : `${label}: ${val}`;\n  return [part('Crash', crash ? 'Yes' : 'No', crash), part('Fire', fire ? 'Yes' : 'No', fire),\n          part('Injuries', inj, inj > 0), part('Deaths', dead, dead > 0)].join(' &nbsp;&middot;&nbsp; ');\n}\n\nconst fields = [{\n  fieldType: 'html',\n  html: (notTriagedCount ? `<p><b>&#9888; ${notTriagedCount} complaint(s) were NOT triaged by AI.</b> They are listed first. Please read the complaint text in the sheet and set their priority.</p>` : '') +\n        '<p>After you submit, you will get a receipt email listing every priority you chose, with P1 and P2 complaints at the top.</p>' +\n        `<p>Want more context before deciding? <a href=\"${ASK_URL}\" target=\"_blank\">Ask the Desk</a>, the EV Risk Desk voice and chat assistant, can answer questions about any complaint, model or trend.</p>`,\n}];\nfor (const r of rows) {\n  const vehicle = `${r.model_year} ${r.make} ${r.model}`;\n  fields.push({\n    fieldType: 'html',\n    html: `<h4>${notTriaged(r) ? '&#9888; NOT TRIAGED BY AI &middot; ' : ''}#${esc(r.odi_number)} &middot; ${esc(vehicle)}</h4>` +\n          `<p><b>Category:</b> ${esc(r.complaint_category)}</p>` +\n          `<p><b>Summary:</b> ${esc(r.ai_summary)}</p>` +\n          `<p>${safetyHtml(r)}</p>`,\n  });\n  fields.push({\n    fieldLabel: `Your priority for #${r.odi_number}`,\n    fieldType: 'dropdown',\n    fieldOptions: { values: ['P1', 'P2', 'P3', 'P4'].map(o => ({ option: o })) },\n    defaultValue: r.priority,\n    requiredField: true,\n  });\n}\n\nreturn [{ json: {\n  count: rows.length,\n  not_triaged: notTriagedCount,\n  counts_text: `P1 ${counts.P1} · P2 ${counts.P2} · P3 ${counts.P3} · P4 ${counts.P4}`,\n  counts_lines: `Priority 1 (Critical): ${counts.P1}\\nPriority 2 (High): ${counts.P2}\\nPriority 3 (Medium): ${counts.P3}\\nPriority 4 (Low): ${counts.P4}`,\n  form_json: JSON.stringify(fields),\n  queue: rows.map(r => ({\n    odi_number: String(r.odi_number), priority: r.priority, complaint_category: r.complaint_category,\n    make: r.make, model: r.model, model_year: r.model_year, date_filed: r.date_filed,\n    ai_summary: r.ai_summary, crash: r.crash, fire: r.fire, injuries: r.injuries, deaths: r.deaths,\n  })),\n}}];\n"
+      },
+      "id": "f4f53ab0-b43e-4fe8-a4fe-720b1aae10cd",
+      "name": "Build review form",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1264,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "sendTo": "REVIEWER_EMAIL@example.com",
+        "subject": "=EV Risk Desk · Daily review ready{{ $json.not_triaged ? ' · ⚠ Not triaged by AI' : '' }}",
+        "message": "=Good morning. {{ $json.count }} complaint(s) are waiting for your review.\n\n{{ $json.counts_lines }}{{ $json.not_triaged ? '\\n\\n⚠ ' + $json.not_triaged + ' complaint(s) were NOT triaged by AI. They are listed first in the form and marked NOT TRIAGED BY AI. Please read the complaint text and set their priority.' : '' }}\n\nEvery complaint is listed with Gemini's suggested priority already filled in. Confirm it or change it for each one. After you submit, you will get a receipt email listing every priority you chose.\n\nClick the button below to open the review form.\n\nQuestions about any complaint, model or trend? Ask the Desk (voice or chat): https://elevenlabs.io/app/talk-to?agent_id=agent_9001m9exyhf6fmjsrpyt2dnqvs92\n\nFull complaint sheet: https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit",
+        "responseType": "customForm",
+        "defineForm": "json",
+        "jsonOutput": "={{ $json.form_json }}",
+        "options": {
+          "messageButtonLabel": "Review complaints",
+          "responseFormTitle": "EV Risk Desk: daily triage review",
+          "responseFormDescription": "=<p>{{ $json.count }} complaint(s) to review. Each one is pre-set to Gemini's suggested priority. Change any you disagree with, then submit.</p><p><a href=\"https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit\" target=\"_blank\">Open the full complaint sheet</a> &middot; <a href=\"https://elevenlabs.io/app/talk-to?agent_id=agent_9001m9exyhf6fmjsrpyt2dnqvs92\" target=\"_blank\">Ask the Desk</a></p>",
+          "responseFormButtonLabel": "Submit priorities",
+          "responseFormCustomCss": ":root { --font-size-body: 16px; --font-size-label: 16px; --font-size-input: 16px; --font-size-paragraph: 16px; --font-size-header: 24px; }\nbody, p, label, select, input, .form-group label, .html-element { font-size: 16px !important; line-height: 1.5; }\n* { overflow-wrap: anywhere; }\n.container, .card, .form-container { max-width: 720px !important; }\na { color: #1f5fbf; text-decoration: underline; }\np { margin: 0 0 10px 0 !important; }\nh4 { font-size: 17px !important; font-weight: 700 !important; margin: 36px 0 10px 0 !important; padding-top: 18px; border-top: 1px solid #d0d5dd; line-height: 1.4; }\nlabel { margin-top: 4px; }",
+          "limitWaitTime": {
+            "values": {
+              "resumeAmount": 20
+            }
+          },
+          "appendAttribution": false
+        }
+      },
+      "id": "670a2cb1-81f3-46c6-831e-caffbc8ab8af",
+      "name": "Daily review email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1488,
+        320
+      ],
+      "webhookId": "57e5c5bd-54a2-4791-9cf4-3fb45d406202",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "mBamURJp9Gk06C4k",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reads the analyst's answers from the review form.\n// Every complaint in the queue gets an analyst_priority: the analyst's choice,\n// or Gemini's suggestion if the dropdown was left as-is.\n// If the form was never submitted (timed out), nothing is saved, so the\n// complaints stay unreviewed and appear again in tomorrow's form.\nconst queue = $('Build review form').first().json.queue;\nconst response = $input.first().json;\n\nconst answers = {};\n(function walk(o) {\n  if (!o || typeof o !== 'object') return;\n  for (const [k, v] of Object.entries(o)) {\n    const m = String(k).match(/#(\\d{5,})/);\n    if (m && typeof v === 'string' && /^P[1-4]$/.test(v.trim())) answers[m[1]] = v.trim();\n    else if (v && typeof v === 'object') walk(v);\n  }\n})(response);\n\nif (Object.keys(answers).length === 0) return []; // no response yet\n\nreturn queue.map(r => {\n  const final = answers[r.odi_number] || r.priority;\n  return { json: { ...r, analyst_priority: final, changed: final !== r.priority } };\n});\n"
+      },
+      "id": "fc65fd3e-5865-426f-8f94-0984cf67ee15",
+      "name": "Apply analyst decisions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1712,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "url",
+          "value": "https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit?usp=sharing"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Complaints"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "odi_number"
+          ],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "odi_number",
+              "id": "odi_number",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "analyst_priority",
+              "id": "analyst_priority",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "analyst_priority": "={{ $json.analyst_priority }}",
+            "odi_number": "={{ $json.odi_number }}"
+          }
+        },
+        "options": {}
+      },
+      "id": "98a676db-2a38-4d18-8999-f37751bc77b9",
+      "name": "Save analyst priority",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1936,
+        320
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "GTftRpj085uLjgkB",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Receipt for the REVIEWER after they submit the daily form: every complaint\n// with the priority they chose, Gemini's suggestion, and whether they changed it.\n// P1 and P2 complaints are listed first and called out at the top.\n// (The review link only works once, so this email is the reviewer's record.)\nconst REVIEWER_TO = 'REVIEWER_EMAIL@example.com';\nconst SHEET_URL = 'https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit';\nconst ASK_URL = 'https://elevenlabs.io/app/talk-to?agent_id=agent_9001m9exyhf6fmjsrpyt2dnqvs92';\nconst ORDER = { P1: 1, P2: 2, P3: 3, P4: 4 };\nconst rows = $('Apply analyst decisions').all().map(i => i.json)\n  .sort((a, b) => (ORDER[a.analyst_priority] - ORDER[b.analyst_priority]) || (b.changed - a.changed));\nif (rows.length === 0) return [];\n\nconst esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst TD = 'padding:8px;border-bottom:1px solid #ddd;vertical-align:top';\nconst TH = 'padding:8px;text-align:left';\nconst hot = on => on ? 'color:#b42318;font-weight:bold' : '';\nconst changed = rows.filter(r => r.changed).length;\nconst p1 = rows.filter(r => r.analyst_priority === 'P1').length;\nconst p2 = rows.filter(r => r.analyst_priority === 'P2').length;\nconst when = new Date().toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' });\n\nconst rowsHtml = rows.map(r => {\n  const crash = r.crash === 'Yes', fire = r.fire === 'Yes';\n  const inj = Number(r.injuries) || 0, dead = Number(r.deaths) || 0;\n  const urgentRow = r.analyst_priority === 'P1' || r.analyst_priority === 'P2';\n  return `<tr${r.changed ? ' style=\"background:#fff6e5\"' : ''}>\n    <td style=\"${TD};font-weight:bold${urgentRow ? ';color:#b42318' : ''}\">${esc(r.analyst_priority)}</td>\n    <td style=\"${TD}\">${esc(r.priority)}${r.changed ? ' <b>&rarr; changed</b>' : ''}</td>\n    <td style=\"${TD}\">${esc(r.model_year)} ${esc(r.make)} ${esc(r.model)}<br><span style=\"color:#667085\">${esc(r.complaint_category)}</span></td>\n    <td style=\"${TD}\">${esc(r.ai_summary)}<br>\n      <span style=\"${hot(crash)}\">Crash: ${crash ? 'Yes' : 'No'}</span> &middot;\n      <span style=\"${hot(fire)}\">Fire: ${fire ? 'Yes' : 'No'}</span> &middot;\n      <span style=\"${hot(inj > 0)}\">Injuries: ${inj}</span> &middot;\n      <span style=\"${hot(dead > 0)}\">Deaths: ${dead}</span></td>\n    <td style=\"${TD}\">#${esc(r.odi_number)}</td>\n  </tr>`;\n}).join('');\n\nconst urgentLine = (p1 + p2)\n  ? `<p><b style=\"color:#b42318\">${p1 + p2} complaint(s) are P1 or P2</b> (${p1} P1, ${p2} P2) and are listed first.</p>`\n  : '<p>No complaints were set to P1 or P2.</p>';\n\nconst html = `<div style=\"font-family:Arial,sans-serif;font-size:16px;line-height:1.4\">\n<p style=\"font-size:18px\"><b>Your review was saved.</b> You reviewed ${rows.length} complaint(s) on ${esc(when)} and changed ${changed} of Gemini's suggested priorities.</p>\n${urgentLine}\n<table style=\"border-collapse:collapse;width:100%;font-size:16px\">\n<tr style=\"background:#f2f4f7\"><th style=\"${TH}\">Your priority</th><th style=\"${TH}\">Gemini suggested</th><th style=\"${TH}\">Vehicle</th><th style=\"${TH}\">Summary and safety facts</th><th style=\"${TH}\">NHTSA ID</th></tr>\n${rowsHtml}\n</table>\n<p style=\"margin-top:20px\"><b>Want to dig deeper?</b> <a href=\"${ASK_URL}\">Ask the Desk</a>, the EV Risk Desk voice and chat assistant, can answer questions about any complaint, model, safety issue or trend, using the live data.</p>\n<p><a href=\"${SHEET_URL}\">Open the full complaint sheet</a> (your choices are saved in the analyst_priority column).</p>\n</div>`;\n\nreturn [{ json: { to: REVIEWER_TO, subject: 'EV Risk Desk · Your review receipt', html } }];\n"
+      },
+      "id": "8257ca58-1261-44d0-b371-57936b18e469",
+      "name": "Build review receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2160,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.html }}",
+        "options": {
+          "appendAttribution": false
+        }
+      },
+      "id": "7e2c143a-78ad-4cc6-a221-533b22b20561",
+      "name": "Send review receipt",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        2384,
+        544
+      ],
+      "webhookId": "e99df5cc-5571-46a7-99f4-4437f29e64da",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "mBamURJp9Gk06C4k",
+          "name": "Gmail account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Model list": {
+      "main": [
+        [
+          {
+            "node": "Fetch NHTSA complaints",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch NHTSA complaints": {
+      "main": [
+        [
+          {
+            "node": "Keep new complaints",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep new complaints": {
+      "main": [
+        [
+          {
+            "node": "Group into batches",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read review queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Group into batches": {
+      "main": [
+        [
+          {
+            "node": "Gemini triage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini triage": {
+      "main": [
+        [
+          {
+            "node": "Combine results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Gemini triage",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combine results": {
+      "main": [
+        [
+          {
+            "node": "Log to Google Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "node": "Read existing rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily 7am": {
+      "main": [
+        [
+          {
+            "node": "Read existing rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read existing rows": {
+      "main": [
+        [
+          {
+            "node": "Model list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read review queue": {
+      "main": [
+        [
+          {
+            "node": "Build review form",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build review form": {
+      "main": [
+        [
+          {
+            "node": "Daily review email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Daily review email": {
+      "main": [
+        [
+          {
+            "node": "Apply analyst decisions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply analyst decisions": {
+      "main": [
+        [
+          {
+            "node": "Save analyst priority",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save analyst priority": {
+      "main": [
+        [
+          {
+            "node": "Build review receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build review receipt": {
+      "main": [
+        [
+          {
+            "node": "Send review receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true,
+    "timezone": "America/New_York"
+  },
+  "versionId": "ce82990b-ca21-490d-96f9-b585343be422",
+  "nodeGroups": [
+    {
+      "id": "f6e3e20f-fc32-4246-838e-9e6bbda4e85a",
+      "name": "1. Fetch new complaints",
+      "nodeIds": [
+        "cd5f0319-f642-49a5-80bf-96cb4a2dba15",
+        "2ef39b17-3619-4a1d-b70d-de07841fb26b",
+        "37cba979-be4c-4e94-85c7-88a80d5991d2",
+        "b93a6d9d-503a-4b00-91ce-ac702ef72b69"
+      ],
+      "description": "Reads the sheet, calls the NHTSA API for 31 EV model-years, keeps complaints from the last 30 days not yet triaged"
+    },
+    {
+      "id": "04bdef8b-80d9-4031-8d3d-bb351ea2b8f7",
+      "name": "2. AI triage and log",
+      "nodeIds": [
+        "2ca146b4-09b2-4199-8c56-984b627c1a92",
+        "4b7e1941-39a8-4a35-9bbd-2674eedeca2c",
+        "23924c56-ce91-440e-aa47-be2c93e1d7b0",
+        "18977b71-a0e1-4af1-9f57-44b44c6681ed",
+        "0e4b5546-82b3-48a8-82d1-0c682a835af5"
+      ],
+      "description": "Gemini labels component, severity, summary; code adds priority and complaint category; results logged to Google Sheets"
+    },
+    {
+      "id": "f57bf47f-75d5-4f2b-ba07-3b296054ac55",
+      "name": "3. Daily analyst review and receipt",
+      "nodeIds": [
+        "1a0b19ff-30bf-4426-807d-66cf4c141174",
+        "f4f53ab0-b43e-4fe8-a4fe-720b1aae10cd",
+        "670a2cb1-81f3-46c6-831e-caffbc8ab8af",
+        "fc65fd3e-5865-426f-8f94-0984cf67ee15",
+        "98a676db-2a38-4d18-8999-f37751bc77b9",
+        "8257ca58-1261-44d0-b371-57936b18e469",
+        "7e2c143a-78ad-4cc6-a221-533b22b20561"
+      ],
+      "description": "Analyst confirms every complaint's priority in one daily email; reviewer gets a receipt with P1/P2 first and a link to the Ask the Desk chatbot"
+    }
+  ],
+  "id": "fo1mtjgAqTrin7FN",
+  "tags": []
+}

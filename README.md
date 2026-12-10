@@ -6,7 +6,8 @@ EV Risk Desk is an n8n automation that runs every day. It pulls new owner compla
 
 Built as the final MVP project for BUS/FIN 241A *Machine Learning and Data Analysis for Business and Finance* at Brandeis University (Fall 2026).
 
-> **Slides:** [EV Risk Desk pitch](https://drive.google.com/file/d/1hB0CMG4rAjcYk1kSNzNu4L4uXIg10lOb/view) · **Live data:** [Google Sheet](https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit) · **Screenshots:** [docs/screenshots](docs/screenshots)
+> **Slides:** [EV Risk Desk pitch](https://docs.google.com/presentation/d/1bWhGJhvS1UlB0M28XBCTqu6Gr7jwhMFj/view) · **Live data:** [Google Sheet](https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit) · **Screenshots:** [docs/screenshots](docs/screenshots)
+> · **Live data:** [Google Sheet](https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit) · 
 
 ---
 

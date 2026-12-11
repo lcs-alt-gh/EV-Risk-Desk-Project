@@ -8,8 +8,9 @@ Built as the final MVP project for BUS/FIN 241A *Machine Learning and Data Analy
 
 > **Slides:** [EV Risk Desk pitch](https://docs.google.com/presentation/d/1bWhGJhvS1UlB0M28XBCTqu6Gr7jwhMFj/view) · **Live data:** [Google Sheet](https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit) 
 
-![EV Risk Desk n8n workflow](Workflow Screenshot.png)--- 
+![EV Risk Desk n8n workflow](Workflow%20Screenshot.png)
 
+---
 ## The problem
 
 An auto insurer that covers EVs needs to know about safety problems early, before they show up as claims. NHTSA publishes every owner complaint, but reading them one by one is slow, and the serious ones (loss of power at highway speed, fires) are easy to miss in the volume.

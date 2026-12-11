@@ -8,7 +8,7 @@ Built as the final MVP project for BUS/FIN 241A *Machine Learning and Data Analy
 
 > **Slides:** [EV Risk Desk pitch](https://docs.google.com/presentation/d/1bWhGJhvS1UlB0M28XBCTqu6Gr7jwhMFj/view) · **Live data:** [Google Sheet](https://docs.google.com/spreadsheets/d/1UR9_tk7MiURWNLvceZwqkqAlPzMBFNIDmDU9NXsyeIw/edit) 
 
-
+> **Screenshot of n8n workflow** Workflow Screenshot.png 
 ---
 
 ## The problem

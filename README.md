@@ -126,15 +126,11 @@ EV Power & Charging · Driver Assistance · Brakes, Steering & Wheels · Occupan
 
 ```
 ├── README.md
-├── workflows/
 │   ├── ev-risk-desk-triage.json        # Workflow 1: fetch, triage, log, review, receipt
 │   └── ev-risk-desk-ask-the-desk.json  # Workflow 3: webhook lookup for the agent
-├── agent/
 │   └── ask-the-desk-agent-setup.md     # ElevenLabs agent prompt + tool setup
-├── demo/
 │   └── index.html                      # Ask the Desk demo page (open in a browser)
-├── docs/
-│   ├── screenshots/                    # Review email, form, receipt, sheet, chatbot
+│   ├── Workflow Screenshot.png         # n8n workflow
 │   └── ai-use-log.md
 └── LICENSE
 ```

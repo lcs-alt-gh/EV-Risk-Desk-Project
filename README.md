@@ -176,7 +176,6 @@ AI tools were used to build this project as well as inside it. See [`docs/ai-use
 
 Built by **Laura Solarz** and **Sriya Maroju**, MSBA candidates at Brandeis International Business School.
 
-Laura Solarz: [LinkedIn](link) · [Portfolio](link)
 
 ## License
 
